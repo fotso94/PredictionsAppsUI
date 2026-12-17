@@ -33,6 +33,7 @@ from app.services.providers import competitions as comps
 from app.services.providers.base import (
     ProviderQuotaError,
     ProviderAuthError,
+    ProviderUnavailableError,
     parse_utc,
     ForecastProvider, ProviderError, ProviderForecast, ProviderNotConfiguredError,
 )
@@ -73,11 +74,40 @@ SYNC_LOCK_RENEW_SECONDS = 100
 #: deferred to the allowance's reset. `failed`: a provider refused or errored, or the pass could not
 #: coordinate at all. On 2026-10-24 a pass interrupted after one of five competitions was recorded
 #: as a plain failure and backed off six hours; the distinction is what lets the scheduler retry an
-#: interruption within minutes while leaving a provider failure the wait it has always had.
+#: interruption within minutes. A `failed` pass also says which provider failure stopped it
+#: (`provider_failure`, see `provider_failure_kind`) and whether a short retry can help
+#: (`retryable`: the provider was unreachable or answered 5xx, and turns are still owed).
 PASS_COMPLETED = "completed"
 PASS_PARTIAL = "partial"
 PASS_DEFERRED = "deferred"
 PASS_FAILED = "failed"
+
+#: Which provider failure stopped a pass (the report's `provider_failure`). Only `unavailable` - no
+#: answer at all (connection refused, DNS, a timeout), a 5xx, or a payload that did not parse - is
+#: the kind a retry minutes later can fix. On 2 December 2026 one GameForecast timeout at 13:41Z
+#: ended the day's pass with La Liga, Ligue 1 and the Premier League still owed; the next pass
+#: was the task's six-hour backoff, 19:48Z, and ten fixtures kicked off without that day's forecast
+#: (the forecast-coverage measurement of 2026-12-17). A rejected request (4xx), refused credentials
+#: and a spent quota answer the same way on every retry, so they keep the wait they always had.
+FAILURE_UNAVAILABLE = "unavailable"
+FAILURE_REJECTED = "rejected"
+FAILURE_AUTH = "auth"
+FAILURE_QUOTA = "quota"
+FAILURE_OTHER = "error"
+
+
+def provider_failure_kind(exc: BaseException) -> str:
+    """Name a provider failure for the scheduler: transient (`unavailable`) or not."""
+    if isinstance(exc, ProviderQuotaError):
+        return FAILURE_QUOTA
+    if isinstance(exc, ProviderAuthError):
+        return FAILURE_AUTH
+    if isinstance(exc, ProviderUnavailableError):
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int) and 400 <= status < 500:
+            return FAILURE_REJECTED
+        return FAILURE_UNAVAILABLE
+    return FAILURE_OTHER
 
 _UNSET = object()
 AUTH_COOLDOWN_SECONDS = 30 * 60
@@ -664,6 +694,7 @@ class ForecastService:
                 break
             except ProviderError as exc:
                 report["competitions"][key] = {"error": str(exc)}
+                report["provider_failure"] = provider_failure_kind(exc)
                 logger.warning("Forecast sync for %s failed: %s", key, exc)
                 policy.record_failed(key, str(exc))
                 # quota/auth failures affect every competition: stop here and back off
@@ -722,6 +753,13 @@ class ForecastService:
                 report["paused_until"] = self._cooldown_until()
             else:
                 report["outcome"] = PASS_FAILED
+                # A provider that did not answer may answer in minutes: the scheduler retries such a
+                # pass on its short schedule, for the turns still owed, and never before the pause
+                # the failure set (`paused_until`). Anything else keeps the ordinary backoff.
+                report["retryable"] = bool(deferred) and report.get("provider_failure") == FAILURE_UNAVAILABLE
+                until = self._cooldown_until()
+                if until:
+                    report["paused_until"] = until
         else:
             report["outcome"] = PASS_COMPLETED
         report["synced_at"] = self.now.isoformat()

@@ -1,0 +1,249 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.9, pytest-7.4.3, pluggy-1.6.0
+rootdir: ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend
+configfile: pyproject.toml
+plugins: cov-4.1.0, asyncio-0.21.1, anyio-3.7.1
+asyncio: mode=Mode.STRICT
+collected 1007 items / 682 deselected / 325 selected
+
+tests/services/test_coverage_diagnosis.py ........                       [  2%]
+tests/services/test_forecast_first_insert_pg.py sssss                    [  4%]
+tests/services/test_forecast_provider_retry.py ..........                [  7%]
+tests/services/test_forecast_reattach_db.py ..                           [  7%]
+tests/services/test_forecast_recovery.py ..........s....                 [ 12%]
+tests/services/test_forecast_refresh_policy.py ......................    [ 19%]
+tests/services/test_forecast_retention_db.py .....                       [ 20%]
+tests/services/test_forecast_service.py ................................ [ 30%]
+..................                                                       [ 36%]
+tests/services/test_forecast_sync_concurrency.py .........               [ 38%]
+tests/services/test_forecast_sync_lease.py ..................            [ 44%]
+tests/services/test_forecast_sync_order.py ...............               [ 48%]
+tests/services/test_forecast_takeover_gaps.py .........                  [ 51%]
+tests/services/test_legacy_recovery_db.py .                              [ 52%]
+tests/services/test_markets.py .                                         [ 52%]
+tests/services/test_match_brief.py .......                               [ 54%]
+tests/services/test_match_data_health.py ...                             [ 55%]
+tests/services/test_match_matching.py .                                  [ 55%]
+tests/services/test_provider_chain.py ..                                 [ 56%]
+tests/services/test_provider_switching_db.py ............                [ 60%]
+tests/services/test_request_budget.py .                                  [ 60%]
+tests/services/test_scheduler_recovery.py F............................. [ 69%]
+.....                                                                    [ 71%]
+tests/services/test_settlement.py .                                      [ 71%]
+tests/services/test_snapshot_selection.py .                              [ 71%]
+tests/services/test_suggestions.py .                                     [ 72%]
+tests/services/test_sync_lease_redis.py sssssss                          [ 74%]
+tests/services/test_sync_pass_verdict.py ........................        [ 81%]
+tests/services/test_sync_scheduler.py .................................. [ 92%]
+..........................                                               [100%]
+
+=================================== FAILURES ===================================
+_ test_a_pass_missed_inside_the_live_window_recovers_with_nobody_forcing_anything _
+
+db = <sqlalchemy.orm.session.Session object at 0x10d149550>
+cache = <app.services.match_cache.MatchCache object at 0x10d13d890>
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d13e750>
+
+    def test_a_pass_missed_inside_the_live_window_recovers_with_nobody_forcing_anything(db, cache,
+                                                                                        clock):
+        """
+        A twenty-minute outage over a match ninety minutes in. The ORDINARY live task picks the final
+        score up on its next tick and settlement scores the forecast in the same pass.
+    
+        The live feed carrying the match at 110 minutes is what "in play or just finished" means, and
+        it is the one place these tests let the feed hold a fixture. The recovery task stays out of the
+        way: inside the polling window nothing is stranded, so it has nothing to spend on.
+        """
+        clock.now = EVENING_KICKOFF - timedelta(minutes=30)
+        match = stranded_fixture(db, key=KEY, kickoff=EVENING_KICKOFF, status=MatchStatus.SCHEDULED)
+        prediction = forecast_on(db, match)
+        provider = ArchiveDouble(reachable=False)
+        scheduler = build(db, cache, clock, provider, tasks=(TASK_LIVE, TASK_RECOVER, TASK_SETTLE))
+    
+        clock.now = INSIDE_THE_WINDOW
+        outage = unattended(scheduler)
+        assert outage["tasks"][TASK_LIVE]["ran"] is True
+        assert recovery(outage)["stranded"] == 0, "ninety minutes in, this match is being played"
+    
+        provider.come_back()
+        provider.live = [final_score(match, KEY)]
+        clock.tick(20 * 60)
+        assert clock() - EVENING_KICKOFF < UNSETTLED_GRACE
+        live_calls_before = provider.live_calls
+    
+        report = unattended(scheduler)
+    
+        db.refresh(match)
+        assert match.status == MatchStatus.FINISHED
+        assert (match.result.home_score, match.result.away_score) == (2, 1)
+        assert report["tasks"][TASK_SETTLE]["ran"] is True
+        result = settled(db, prediction)
+>       assert result is not None and result.actual_outcome == OUTCOME_HOME
+E       assert (None is not None)
+
+tests/services/test_scheduler_recovery.py:376: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:40.108898", "level": "WARNING", "logger": "app.services.match_data_service", "message": "livescore: livescore: name resolution failed", "module": "match_data_service", "function": "_call_chain", "line": 773}
+{"timestamp": "2026-12-17T03:27:40.114611", "level": "INFO", "logger": "app.services.settlement", "message": "settlement soccer-regulation-time-v2: 0 match(es) considered, expert {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}, provider {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}", "module": "settlement", "function": "settle_range", "line": 1064}
+{"timestamp": "2026-12-17T03:27:40.127616", "level": "INFO", "logger": "app.services.settlement", "message": "settlement soccer-regulation-time-v2: 0 match(es) considered, expert {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}, provider {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}", "module": "settlement", "function": "settle_range", "line": 1064}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.match_data_service:match_data_service.py:773 livescore: livescore: name resolution failed
+INFO     app.services.settlement:settlement.py:1064 settlement soccer-regulation-time-v2: 0 match(es) considered, expert {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}, provider {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}
+INFO     app.services.settlement:settlement.py:1064 settlement soccer-regulation-time-v2: 0 match(es) considered, expert {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}, provider {'settled': 0, 'updated': 0, 'unchanged': 0, 'void': 0, 'not_scored': 0}
+=============================== warnings summary ===============================
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+venv311/lib/python3.11/site-packages/passlib/utils/__init__.py:854
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/venv311/lib/python3.11/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+venv311/lib/python3.11/site-packages/pydantic/fields.py:774
+venv311/lib/python3.11/site-packages/pydantic/fields.py:774
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/venv311/lib/python3.11/site-packages/pydantic/fields.py:774: PydanticDeprecatedSince20: `max_items` is deprecated and will be removed, use `max_length` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    warn('`max_items` is deprecated and will be removed, use `max_length` instead', DeprecationWarning)
+
+app/schemas/predictions.py:335
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:335: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('home_win_prob', 'draw_prob', 'away_win_prob', pre=True)
+
+app/schemas/predictions.py:442
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:442: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:498
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:498: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:543
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:543: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:676
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:676: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('id', 'match_id', 'created_by', 'superseded_by', pre=True)
+
+app/schemas/predictions.py:683
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/app/schemas/predictions.py:683: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('home_win_prob', 'draw_prob', 'away_win_prob', 'confidence_score',
+
+tests/services/test_provider_switching_db.py::test_matches_endpoint_serves_sample_provider_with_forecasts_and_expert_predictions
+  ~/Documents/DevProjects/PredictionsAppsUI-forecast-retry/backend/tests/services/test_provider_switching_db.py:400: LegacyAPIWarning: The Query.get() method is considered legacy as of the 1.x series of SQLAlchemy and becomes a legacy construct in 2.0. The method is now available as Session.get() (deprecated since: 2.0) (Background on SQLAlchemy 2.0 at: https://sqlalche.me/e/b8d9)
+    match = db.query(Match).get(uuid.UUID(first["id"]))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+target guard: backend-tests approved - settings database 127.0.0.1:5440/forecast_race_test; test database 127.0.0.1:5440/forecast_race_test; redis default (REDIS_DB) 127.0.0.1:6390/0; redis REDIS_DB_SESSIONS 127.0.0.1:6390/0; redis REDIS_DB_PREDICTIONS 127.0.0.1:6390/1; redis REDIS_DB_EXPERT_TOOLS 127.0.0.1:6390/2; redis REDIS_DB_ML_MODELS 127.0.0.1:6390/3; redis REDIS_DB_MATCH_DATA 127.0.0.1:6390/4; redis REDIS_DB_RATE_LIMIT 127.0.0.1:6390/5 (policy sha256 e2abbcc34d12)
+
+---------- coverage: platform darwin, python 3.11.9-final-0 ----------
+Name                                              Stmts   Miss  Cover   Missing
+-------------------------------------------------------------------------------
+app/__init__.py                                       1      0   100%
+app/api/__init__.py                                   0      0   100%
+app/api/v1/__init__.py                                0      0   100%
+app/api/v1/api.py                                    18      0   100%
+app/api/v1/endpoints/__init__.py                      0      0   100%
+app/api/v1/endpoints/admin.py                        73     47    36%   34-39, 70-82, 111-141, 164-178, 201-204, 225-227, 247-249, 270-276, 305-326
+app/api/v1/endpoints/auth.py                        157    124    21%   62, 67, 81-139, 158-219, 238-258, 273-362, 377-389, 401-403, 427-441, 457-490, 504-514, 537-580
+app/api/v1/endpoints/data_providers.py               71     41    42%   73-80, 92-93, 118-156, 175-191, 211-226
+app/api/v1/endpoints/expert.py                      205    156    24%   55-56, 85-90, 114, 140-142, 181-208, 240-295, 322-331, 360-391, 416-437, 458-476, 512-553, 577-603, 628-652, 682-692, 717-759, 787-789, 814-816, 837-856
+app/api/v1/endpoints/favourites.py                  200    152    24%   62-65, 74-85, 89-94, 99-102, 108-112, 120-125, 130-133, 143-147, 151, 157-165, 169-185, 195-204, 209-221, 225-234, 250-262, 277-280, 295-296, 306-309, 319-320, 334, 350-378, 388-398
+app/api/v1/endpoints/health.py                       47     31    34%   24, 38-76, 85-110, 122-141
+app/api/v1/endpoints/leagues.py                      63     38    40%   30-37, 41-44, 50-53, 58-59, 64-73, 89-103
+app/api/v1/endpoints/matches.py                     193     67    65%   64-69, 84-108, 114-125, 220, 256-258, 263-265, 268, 295-296, 310-311, 352-369, 394-399, 411
+app/api/v1/endpoints/performance.py                  35     17    51%   31-41, 47, 63-64, 80-86
+app/api/v1/endpoints/predictions.py                  74     43    42%   36-37, 75-187, 217, 222, 235
+app/api/v1/endpoints/slips.py                       117     85    27%   29, 38-42, 47-53, 58-65, 71-79, 84-91, 97-104, 110-117, 123-130, 136-143, 149-156, 161-168
+app/api/v1/endpoints/subscriptions.py                50     36    28%   114-127, 155-172, 185-210
+app/api/v1/endpoints/suggestions.py                  44     29    34%   24-29, 48-69, 76
+app/api/v1/endpoints/teams.py                        36     19    47%   24-29, 34-47
+app/api/v1/endpoints/users.py                       118     89    25%   49, 71-107, 129-154, 171-229, 243-244, 267-277, 298-301, 324-348, 369-393
+app/core/__init__.py                                  0      0   100%
+app/core/config.py                                  147     13    91%   52-59, 62, 80, 100-108
+app/core/deps.py                                     85     61    28%   31-35, 53-74, 94-107, 125-130, 151-156, 176-181, 193-205, 231-250, 267-273, 287-291, 307-311, 321-329
+app/core/logging.py                                  32      2    94%   36, 62
+app/core/permissions.py                              70     29    59%   117, 131-132, 146-147, 161-162, 176-177, 194-196, 213-215, 238-245, 262-273, 286-287
+app/core/redaction.py                                77     31    60%   77-86, 90-94, 119-125, 128-135, 142-143, 147
+app/core/redis.py                                    31      7    77%   19-27
+app/core/redis_urls.py                                9      0   100%
+app/core/security.py                                 64     44    31%   35-50, 69-88, 101-109, 120-122, 135-147, 160-176, 181, 186, 196, 209, 223
+app/core/source_identity.py                         100     39    61%   92, 100-101, 106-109, 119-146, 160-161, 164, 178-179
+app/core/target_guard.py                            566    220    61%   130-131, 134-135, 137, 159, 162, 168-169, 174-175, 178, 181-182, 185-186, 190-191, 194-195, 198-199, 202-203, 206, 212-213, 217, 225, 229, 231, 251, 284, 287-290, 293-309, 312, 319, 333-334, 336-338, 342, 346-347, 350, 352, 355-357, 363, 374-376, 378-379, 389-406, 446-447, 466-467, 469, 477-481, 485-487, 493-497, 501, 506-509, 514-517, 543-544, 548, 550, 562-563, 569, 574, 580, 584, 588-589, 594, 598-600, 606-616, 625-626, 632, 637, 642-644, 650-652, 662, 668, 675, 680-684, 694-697, 700-702, 706, 714, 724, 732, 735-736, 744-746, 752-761, 773-774, 809-820, 824-831, 840-844, 849, 862, 871-874, 879-893, 897
+app/db/__init__.py                                    0      0   100%
+app/db/base.py                                        2      0   100%
+app/db/init_db.py                                    21      6    71%   40-42, 46-48
+app/db/session.py                                    11      4    64%   29-33
+app/main.py                                          64     16    75%   55-57, 90, 108, 127, 135-141, 158-159, 174
+app/middleware/__init__.py                            0      0   100%
+app/middleware/security_headers.py                   11      0   100%
+app/models/__init__.py                                9      0   100%
+app/models/analytics.py                             235      0   100%
+app/models/audit.py                                 185      0   100%
+app/models/base.py                                   34      8    76%   62, 66, 70, 102-104, 130, 140
+app/models/ml_models.py                             210      0   100%
+app/models/predictions.py                           295      0   100%
+app/models/provider_data.py                          91      0   100%
+app/models/slips.py                                  57      0   100%
+app/models/users.py                                 272      1    99%   118
+app/schemas/__init__.py                               0      0   100%
+app/schemas/auth.py                                  72      0   100%
+app/schemas/favourites.py                            45      0   100%
+app/schemas/matches.py                              101     14    86%   45, 93, 103, 157, 181, 198-201, 277, 303-304, 401, 468-469
+app/schemas/predictions.py                          350     91    74%   54-63, 84-102, 142-152, 177-204, 246, 272-275, 291-303, 337-339, 344, 394, 445-447, 452, 456, 460, 501-503, 508, 512, 516, 546-548, 553, 557, 561, 577, 679-681, 690-694, 699, 720
+app/schemas/slips.py                                 29      0   100%
+app/schemas/subscriptions.py                         44     44     0%   6-62
+app/schemas/users.py                                 69      7    90%   39, 87-89, 95-97
+app/services/__init__.py                              0      0   100%
+app/services/api_football.py                         48     48     0%   7-187
+app/services/cache.py                               165    127    23%   40, 52-67, 86-100, 112-117, 129-134, 146-161, 178-195, 207-216, 229-234, 247-252, 264-269, 282-287, 307-308, 312, 316, 344-372, 392-405
+app/services/email_service.py                       147    116    21%   39-40, 65-87, 99-153, 165-166, 178-179, 192-196, 215-250, 254, 293, 331-377, 394-439, 443, 472, 491, 518
+app/services/expert_prediction.py                   468    392    16%   101, 116-123, 133-144, 149-156, 181-190, 200-201, 234-235, 239-240, 257-331, 359-368, 393-506, 523-532, 553-557, 565-573, 578, 585-588, 596-598, 618-643, 661-683, 705-734, 743-744, 780-902, 913, 920, 957-1008, 1030-1036, 1058-1137, 1159-1183, 1196-1270, 1280-1287, 1298-1338, 1348-1486, 1496-1574, 1587-1641
+app/services/forecast_markets.py                     45      5    89%   45, 82, 87-89
+app/services/forecast_refresh_policy.py             266     19    93%   93, 96-97, 145-146, 177-179, 222, 245, 444, 448, 451-453, 455, 457, 463-464
+app/services/forecast_service.py                    788     69    91%   110, 316, 409, 412, 473-476, 692-694, 796-798, 812, 814, 828-832, 855-856, 896-898, 922-924, 978, 1087, 1105, 1129-1131, 1146, 1155-1161, 1200-1202, 1228, 1232, 1279-1282, 1333, 1371-1372, 1375-1390, 1463, 1473-1485
+app/services/markets.py                             319     58    82%   128-139, 228, 244, 263, 266-267, 272-274, 277, 284, 318, 334, 350-358, 376-377, 394-396, 412, 415, 423-424, 426, 435, 463, 466, 470, 474, 477-480, 483, 500, 544, 622-627, 631
+app/services/match_brief.py                         292     43    85%   205, 207, 225, 262, 318-332, 379-385, 387-398, 424, 512, 515-516, 547, 557-561, 573, 580, 587-590, 595-599, 621, 624, 706
+app/services/match_cache.py                          63     20    68%   25-26, 53, 64, 75-86, 94-99
+app/services/match_data_health.py                   169     44    74%   198, 201-202, 226-229, 245, 271-272, 309-322, 350, 376, 380-388, 431-453, 465-467
+app/services/match_data_service.py                  940    230    76%   511, 596, 659-661, 727-730, 739-741, 743-745, 759-763, 765-769, 797, 799, 811, 819-821, 853, 862, 892, 901-907, 1001-1002, 1020, 1191, 1216-1217, 1250, 1336, 1338-1342, 1457, 1460, 1527-1528, 1568, 1612, 1624-1627, 1636-1639, 1646, 1688, 1710-1711, 1718-1719, 1723-1727, 1737-1740, 1755-1800, 1816, 1820-1824, 1845-1846, 1857, 1868-1870, 1892, 1902-1911, 1931-1948, 1957-1961, 1969-1970, 1974-1978, 1989-2001, 2006-2007, 2039-2057, 2074-2082, 2091-2096, 2128-2204, 2223-2233, 2251-2273
+app/services/match_matching.py                      117     18    85%   162, 178, 192-195, 217, 226-236, 254, 317, 322, 334
+app/services/match_registry.py                      949    186    80%   187, 215, 237-239, 276, 284-286, 288-296, 316, 321-322, 349-358, 433, 470, 489, 491-494, 517, 560, 565-570, 621, 626, 640, 648, 651, 677, 699, 730-733, 745, 753-756, 796, 805, 816-817, 836, 850, 855-857, 861, 864-866, 868, 870-872, 878-879, 882, 885-892, 913-917, 943, 953-961, 1003-1006, 1017-1018, 1024-1025, 1035-1037, 1055-1057, 1066, 1084-1095, 1170-1172, 1192-1194, 1204-1205, 1222-1259, 1275-1276, 1280-1287, 1297-1299, 1308-1310, 1325, 1357-1360, 1374, 1419, 1446-1453, 1465-1468, 1593, 1626, 1636-1637, 1675, 1889, 1938, 1968, 1987-1988, 2004, 2016, 2024-2028, 2036, 2039-2040, 2047-2048, 2050-2054, 2060-2068
+app/services/money_semantics.py                     550    305    45%   168, 171, 174, 185, 199-209, 234-242, 258-266, 272-291, 302, 307, 312, 317, 320, 324-327, 333-334, 337-339, 342-343, 346, 349-350, 353-354, 357-358, 361-362, 366, 370, 387-392, 395, 398, 401-405, 409, 413-416, 420-425, 428, 431, 434-436, 450-455, 474-482, 487-491, 524-533, 549, 558-565, 584, 595, 603-608, 620-627, 632-641, 673, 678-683, 688-700, 708-710, 727-731, 736-737, 742-746, 787-800, 821-839, 871, 876-883, 897-900, 904-907, 910-916, 921-954, 969, 972-974, 982-996, 1001-1006, 1020-1035, 1040-1055, 1071-1086, 1122-1206
+app/services/prediction_aggregator.py                55     35    36%   83-84, 109-139, 158-172, 199-215, 236-237, 260-264, 292
+app/services/prediction_audit.py                     43     21    51%   41, 60, 95, 136, 166, 196-198, 231, 269-270, 301-310, 327-336, 363-382
+app/services/prediction_cache.py                    103     73    29%   45-52, 64-65, 77-78, 99-109, 121-126, 138-139, 162-172, 189-194, 207-208, 229-236, 248-249, 261-262, 281-290, 305-314, 325-348, 364-369
+app/services/providers/__init__.py                    0      0   100%
+app/services/providers/api_football_provider.py     122     73    40%   47-48, 63, 67, 70, 75-82, 114, 117-124, 127-135, 143-151, 154-174, 177-182, 192-218
+app/services/providers/base.py                      214     35    84%   245, 247, 249, 319, 377, 407, 447-451, 454-455, 457, 459, 466, 468, 473-481, 489-497
+app/services/providers/budget.py                    430     94    78%   134-138, 181-193, 201, 274, 290, 293-295, 324, 327-328, 353, 368, 373, 397, 406, 433, 461, 465, 509, 520-523, 557, 586, 616-619, 666, 672, 702-708, 746-753, 758, 769-771, 790, 801, 813, 839-842, 884-885, 926-932, 936-939, 956-957, 1042, 1045-1053
+app/services/providers/competitions.py              230     68    70%   385-397, 420-422, 427, 443-446, 457, 466, 517, 522, 552-553, 559, 580, 582, 586, 598, 626, 632, 635-636, 638-639, 643, 678, 684-691, 750, 757-758, 767, 769, 773-775, 785-796
+app/services/providers/gameforecast.py              281     26    91%   133-136, 139, 180-181, 183-184, 192, 200, 203, 233, 237, 239, 373, 376-377, 417, 421, 429, 446, 499-501, 536
+app/services/providers/http.py                      151     26    83%   74, 90, 93-101, 143, 165, 244-245, 254, 256, 267-268, 279-280, 292, 298, 301, 305-306
+app/services/providers/livescore_api.py             299    195    35%   107-109, 127, 138, 152, 156-170, 183-197, 201-207, 212-219, 233-234, 242-249, 255-256, 286-307, 346-355, 362, 374-376, 380-383, 387-397, 401-441, 461-483, 489-497, 500-512, 515-540, 544-550, 555-556
+app/services/providers/registry.py                   62     21    66%   20-21, 23-24, 26-27, 31, 37, 39-40, 42-43, 47, 58, 62-64, 66-67, 75-76
+app/services/providers/sample.py                     81     21    74%   59, 61-62, 87, 93-94, 97-102, 105-115, 132
+app/services/providers/thesportsdb_provider.py       92     64    30%   35-37, 41-50, 58-60, 63, 68, 71-75, 78-88, 107-113, 116-120, 123-128, 133, 137-143, 146-161
+app/services/session_cache.py                        83     83     0%   6-344
+app/services/settlement.py                          563    137    76%   278, 316-318, 343, 346, 355, 368, 376, 386-406, 410-429, 444, 461-466, 512, 516, 519-520, 522, 557, 559, 565, 586, 643, 655, 703, 730-736, 761-765, 779-781, 801, 812, 814, 817, 820, 842, 853, 871, 875, 880-884, 935, 944-947, 961-964, 966, 974-975, 1003-1008, 1010, 1022-1023, 1036, 1040-1042, 1056, 1063, 1107-1110, 1119-1121, 1170-1171, 1176, 1182, 1190, 1192, 1221, 1223, 1230, 1257-1290, 1304-1305, 1312, 1358-1360
+app/services/slip_settlement.py                     119    103    13%   45-47, 51-55, 61-113, 118-130, 135-145, 150-165, 174-190
+app/services/slips.py                               318    264    17%   51-54, 58-60, 64-66, 70-71, 77-95, 99-101, 105-108, 121-124, 128, 132-139, 142-145, 150-159, 164-173, 176-177, 182-186, 191-228, 231-242, 252-264, 267-273, 276-285, 288-295, 300-324, 328-347, 350-365, 368-370, 373-376, 380-386, 389, 392-415, 441-472, 476-477, 488-503, 507-510, 514-519
+app/services/subscription_tier.py                    72     72     0%   6-194
+app/services/suggestions.py                         164     28    83%   98-102, 123, 126, 128-129, 131-135, 141-147, 193-194, 200-201, 204-205, 261, 294
+app/services/sync_lease.py                          221     17    92%   129-133, 172, 279, 306, 320-321, 334-336, 345, 359-360, 395, 407
+app/services/sync_scheduler.py                      864    128    85%   173-177, 185-186, 240, 242, 244, 371, 377, 387, 531, 592, 602, 674-694, 710, 715-716, 750-754, 811, 830-833, 881-889, 913-925, 1246-1247, 1252-1253, 1270-1271, 1303-1306, 1391, 1396, 1475, 1494, 1502, 1508, 1510, 1525, 1537, 1545, 1566-1573, 1654, 1660-1663, 1666-1668, 1672-1695, 1714-1719, 1727-1731, 1738
+-------------------------------------------------------------------------------
+TOTAL                                             14783   4875    67%
+Coverage HTML written to dir htmlcov
+
+=========================== short test summary info ============================
+FAILED tests/services/test_scheduler_recovery.py::test_a_pass_missed_inside_the_live_window_recovers_with_nobody_forcing_anything
+=== 1 failed, 311 passed, 13 skipped, 682 deselected, 19 warnings in 15.89s ====
+pytest exit 1

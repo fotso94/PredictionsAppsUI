@@ -1,0 +1,385 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.9, pytest-7.4.3, pluggy-1.6.0
+rootdir: <release-45c8b0cf-checkout>/backend
+configfile: pyproject.toml
+plugins: cov-4.1.0, asyncio-0.21.1, anyio-3.7.1
+asyncio: mode=Mode.STRICT
+collected 10 items
+
+tests/services/test_forecast_provider_retry.py FFFFFFFFF.                [100%]
+
+=================================== FAILURES ===================================
+_ test_a_provider_timeout_mid_pass_is_retried_within_minutes_and_buys_only_what_was_owed _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10ce92c50>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d705890>
+
+    def test_a_provider_timeout_mid_pass_is_retried_within_minutes_and_buys_only_what_was_owed(clock, redis):
+        """Before: the pass was backed off six hours (13:41Z -> 19:48Z). Now the retry comes five minutes
+        later, from a scheduler built afresh (a restart), and buys exactly the three competitions owed."""
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", timeout, times=1)
+    
+        first = run(h, clock)
+        assert first["ran"] is True
+        report = first["result"]
+        assert report["outcome"] == "failed" and report["unfinished"] == OWED
+        assert fetched(h) == ["serie_a", "bundesliga"] and h.budget.used_today() == 3, "two answered, one charged and lost"
+        due = next_due(h, clock)
+>       assert due - clock.now <= timedelta(minutes=5), (
+            f"the retry waits {due - clock.now}; the previous implementation waited the task's six-hour interval")
+E       AssertionError: the retry waits 6:00:00; the previous implementation waited the task's six-hour interval
+E       assert (datetime.datetime(2026, 12, 2, 19, 41, tzinfo=datetime.timezone.utc) - datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc)) <= datetime.timedelta(seconds=300)
+E        +  where datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc) = <tests.services.test_sync_scheduler.Clock object at 0x10ce92c50>.now
+E        +  and   datetime.timedelta(seconds=300) = timedelta(minutes=5)
+
+tests/services/test_forecast_provider_retry.py:117: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.193102", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+_ test_the_failed_pass_says_why_and_the_task_records_the_failure_with_a_short_wait _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d6ba1d0>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d706510>
+
+    def test_the_failed_pass_says_why_and_the_task_records_the_failure_with_a_short_wait(clock, redis):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", timeout, times=1)
+        report = run(h, clock)["result"]
+>       assert report["provider_failure"] == "unavailable" and report["retryable"] is True
+E       KeyError: 'provider_failure'
+
+tests/services/test_forecast_provider_retry.py:136: KeyError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.237563", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+______ test_an_outage_that_lasts_is_retried_twice_then_backed_off_as_ever ______
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d61eed0>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d61f650>
+
+    def test_an_outage_that_lasts_is_retried_twice_then_backed_off_as_ever(clock, redis):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", timeout)                       # down for the rest of the day
+        waits = []
+        for _ in range(3):
+            before = clock.now
+            result = run(h, clock)["result"]
+>           assert result["outcome"] == "failed"
+E           AssertionError: assert 'completed' == 'failed'
+E             - failed
+E             + completed
+
+tests/services/test_forecast_provider_retry.py:152: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.245467", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+{"timestamp": "2026-12-17T03:27:12.247050", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+_________________ test_a_5xx_answer_is_retried_like_a_timeout __________________
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d601750>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d61cc10>
+
+    def test_a_5xx_answer_is_retried_like_a_timeout(clock, redis):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", lambda: ProviderUnavailableError("GameForecastAPI: upstream error (HTTP 503)",
+                                                               provider=PROVIDER, status_code=503), times=1)
+        run(h, clock)
+>       assert next_due(h, clock) - clock.now <= timedelta(minutes=5)
+E       assert (datetime.datetime(2026, 12, 2, 19, 41, tzinfo=datetime.timezone.utc) - datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc)) <= datetime.timedelta(seconds=300)
+E        +  where datetime.datetime(2026, 12, 2, 19, 41, tzinfo=datetime.timezone.utc) = next_due(<tests.services.test_forecast_refresh_policy.Harness object at 0x10d61c090>, <tests.services.test_sync_scheduler.Clock object at 0x10d601750>)
+E        +  and   datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc) = <tests.services.test_sync_scheduler.Clock object at 0x10d601750>.now
+E        +  and   datetime.timedelta(seconds=300) = timedelta(minutes=5)
+
+tests/services/test_forecast_provider_retry.py:169: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.256428", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: upstream error (HTTP 503)", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: upstream error (HTTP 503)
+_________ test_the_retry_never_comes_before_the_pause_the_failure_set __________
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d5a2a10>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d5a0290>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10d5a0dd0>
+
+    def test_the_retry_never_comes_before_the_pause_the_failure_set(clock, redis, monkeypatch):
+        monkeypatch.setattr(fs, "UNAVAILABLE_COOLDOWN_SECONDS", 15 * 60)
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", timeout, times=1)
+        run(h, clock)
+>       assert next_due(h, clock) - clock.now == timedelta(minutes=15)
+E       assert (datetime.datetime(2026, 12, 2, 19, 41, tzinfo=datetime.timezone.utc) - datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc)) == datetime.timedelta(seconds=900)
+E        +  where datetime.datetime(2026, 12, 2, 19, 41, tzinfo=datetime.timezone.utc) = next_due(<tests.services.test_forecast_refresh_policy.Harness object at 0x10ce61850>, <tests.services.test_sync_scheduler.Clock object at 0x10d5a2a10>)
+E        +  and   datetime.datetime(2026, 12, 2, 13, 41, tzinfo=datetime.timezone.utc) = <tests.services.test_sync_scheduler.Clock object at 0x10d5a2a10>.now
+E        +  and   datetime.timedelta(seconds=900) = timedelta(minutes=15)
+
+tests/services/test_forecast_provider_retry.py:177: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.264639", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+_ test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-rejected] _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d6923d0>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d692610>
+exc_factory = <function <lambda> at 0x10d0b6340>, kind = 'rejected'
+
+    @pytest.mark.parametrize("exc_factory, kind", [
+        (lambda: ProviderUnavailableError("GameForecastAPI: request rejected (HTTP 400): bad league",
+                                          provider=PROVIDER, status_code=400), "rejected"),
+        (lambda: ProviderAuthError("GameForecastAPI: authentication rejected (HTTP 401)", provider=PROVIDER,
+                                   status_code=401), "auth"),
+        (lambda: ProviderQuotaError("GameForecastAPI: rate limit or quota exceeded (HTTP 429)", provider=PROVIDER,
+                                    status_code=429), "quota"),
+    ])
+    def test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait(clock, redis, exc_factory, kind):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", exc_factory, times=1)
+        report = run(h, clock)["result"]
+>       assert report["outcome"] == "failed" and report["provider_failure"] == kind and report["retryable"] is False
+E       KeyError: 'provider_failure'
+
+tests/services/test_forecast_provider_retry.py:193: KeyError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.272355", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: request rejected (HTTP 400): bad league", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: request rejected (HTTP 400): bad league
+_ test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-auth] _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d6d9b50>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d6da810>
+exc_factory = <function <lambda> at 0x10d0b63e0>, kind = 'auth'
+
+    @pytest.mark.parametrize("exc_factory, kind", [
+        (lambda: ProviderUnavailableError("GameForecastAPI: request rejected (HTTP 400): bad league",
+                                          provider=PROVIDER, status_code=400), "rejected"),
+        (lambda: ProviderAuthError("GameForecastAPI: authentication rejected (HTTP 401)", provider=PROVIDER,
+                                   status_code=401), "auth"),
+        (lambda: ProviderQuotaError("GameForecastAPI: rate limit or quota exceeded (HTTP 429)", provider=PROVIDER,
+                                    status_code=429), "quota"),
+    ])
+    def test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait(clock, redis, exc_factory, kind):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", exc_factory, times=1)
+        report = run(h, clock)["result"]
+>       assert report["outcome"] == "failed" and report["provider_failure"] == kind and report["retryable"] is False
+E       KeyError: 'provider_failure'
+
+tests/services/test_forecast_provider_retry.py:193: KeyError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.280306", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: authentication rejected (HTTP 401)", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: authentication rejected (HTTP 401)
+_ test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-quota] _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d6b81d0>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d6b8150>
+exc_factory = <function <lambda> at 0x10d0b6480>, kind = 'quota'
+
+    @pytest.mark.parametrize("exc_factory, kind", [
+        (lambda: ProviderUnavailableError("GameForecastAPI: request rejected (HTTP 400): bad league",
+                                          provider=PROVIDER, status_code=400), "rejected"),
+        (lambda: ProviderAuthError("GameForecastAPI: authentication rejected (HTTP 401)", provider=PROVIDER,
+                                   status_code=401), "auth"),
+        (lambda: ProviderQuotaError("GameForecastAPI: rate limit or quota exceeded (HTTP 429)", provider=PROVIDER,
+                                    status_code=429), "quota"),
+    ])
+    def test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait(clock, redis, exc_factory, kind):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", exc_factory, times=1)
+        report = run(h, clock)["result"]
+>       assert report["outcome"] == "failed" and report["provider_failure"] == kind and report["retryable"] is False
+E       KeyError: 'provider_failure'
+
+tests/services/test_forecast_provider_retry.py:193: KeyError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.288041", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: rate limit or quota exceeded (HTTP 429)", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: rate limit or quota exceeded (HTTP 429)
+_ test_a_retry_that_finds_the_lease_held_stays_in_the_same_episode_and_then_completes _
+
+clock = <tests.services.test_sync_scheduler.Clock object at 0x10d55b4d0>
+redis = <tests.services.test_sync_scheduler.LockingFakeRedis object at 0x10d55b910>
+
+    def test_a_retry_that_finds_the_lease_held_stays_in_the_same_episode_and_then_completes(clock, redis):
+        h = Harness(clock, redis, keys=KEYS, kickoffs=KICKOFFS)
+        failing(h, "la_liga", timeout, times=1)
+        run(h, clock)
+        clock.now = next_due(h, clock)
+        other = SyncLease(redis, LOCK, 300)
+        assert other.acquire()
+        held = run(h, clock)["result"]
+        assert held["outcome"] == "deferred" and held.get("lease_held") is True
+>       assert state(h, clock)["recovery"]["attempts"] == 2
+E       assert 1 == 2
+
+tests/services/test_forecast_provider_retry.py:209: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{"timestamp": "2026-12-17T03:27:12.295786", "level": "WARNING", "logger": "app.services.forecast_service", "message": "Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out", "module": "forecast_service", "function": "_leased_pass", "line": 667}
+------------------------------ Captured log call -------------------------------
+WARNING  app.services.forecast_service:forecast_service.py:667 Forecast sync for la_liga failed: GameForecastAPI: network error: The read operation timed out
+=============================== warnings summary ===============================
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268
+  <release-45c8b0cf-checkout>/backend/venv311/lib/python3.11/site-packages/pydantic/_internal/_config.py:268: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+venv311/lib/python3.11/site-packages/passlib/utils/__init__.py:854
+  <release-45c8b0cf-checkout>/backend/venv311/lib/python3.11/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+venv311/lib/python3.11/site-packages/pydantic/fields.py:774
+venv311/lib/python3.11/site-packages/pydantic/fields.py:774
+  <release-45c8b0cf-checkout>/backend/venv311/lib/python3.11/site-packages/pydantic/fields.py:774: PydanticDeprecatedSince20: `max_items` is deprecated and will be removed, use `max_length` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    warn('`max_items` is deprecated and will be removed, use `max_length` instead', DeprecationWarning)
+
+app/schemas/predictions.py:335
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:335: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('home_win_prob', 'draw_prob', 'away_win_prob', pre=True)
+
+app/schemas/predictions.py:442
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:442: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:498
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:498: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:543
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:543: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('away_win_prob')
+
+app/schemas/predictions.py:676
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:676: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('id', 'match_id', 'created_by', 'superseded_by', pre=True)
+
+app/schemas/predictions.py:683
+  <release-45c8b0cf-checkout>/backend/app/schemas/predictions.py:683: PydanticDeprecatedSince20: Pydantic V1 style `@validator` validators are deprecated. You should migrate to Pydantic V2 style `@field_validator` validators, see the migration guide for more details. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.5/migration/
+    @validator('home_win_prob', 'draw_prob', 'away_win_prob', 'confidence_score',
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+target guard: backend-tests approved - settings database 127.0.0.1:5440/forecast_race_test; test database 127.0.0.1:5440/forecast_race_test; redis default (REDIS_DB) 127.0.0.1:6390/0; redis REDIS_DB_SESSIONS 127.0.0.1:6390/0; redis REDIS_DB_PREDICTIONS 127.0.0.1:6390/1; redis REDIS_DB_EXPERT_TOOLS 127.0.0.1:6390/2; redis REDIS_DB_ML_MODELS 127.0.0.1:6390/3; redis REDIS_DB_MATCH_DATA 127.0.0.1:6390/4; redis REDIS_DB_RATE_LIMIT 127.0.0.1:6390/5 (policy sha256 e2abbcc34d12)
+
+---------- coverage: platform darwin, python 3.11.9-final-0 ----------
+Name                                              Stmts   Miss  Cover   Missing
+-------------------------------------------------------------------------------
+app/__init__.py                                       1      0   100%
+app/api/__init__.py                                   0      0   100%
+app/api/v1/__init__.py                                0      0   100%
+app/api/v1/api.py                                    18      0   100%
+app/api/v1/endpoints/__init__.py                      0      0   100%
+app/api/v1/endpoints/admin.py                        73     47    36%   34-39, 70-82, 111-141, 164-178, 201-204, 225-227, 247-249, 270-276, 305-326
+app/api/v1/endpoints/auth.py                        157    124    21%   62, 67, 81-139, 158-219, 238-258, 273-362, 377-389, 401-403, 427-441, 457-490, 504-514, 537-580
+app/api/v1/endpoints/data_providers.py               71     41    42%   73-80, 92-93, 118-156, 175-191, 211-226
+app/api/v1/endpoints/expert.py                      205    156    24%   55-56, 85-90, 114, 140-142, 181-208, 240-295, 322-331, 360-391, 416-437, 458-476, 512-553, 577-603, 628-652, 682-692, 717-759, 787-789, 814-816, 837-856
+app/api/v1/endpoints/favourites.py                  200    152    24%   62-65, 74-85, 89-94, 99-102, 108-112, 120-125, 130-133, 143-147, 151, 157-165, 169-185, 195-204, 209-221, 225-234, 250-262, 277-280, 295-296, 306-309, 319-320, 334, 350-378, 388-398
+app/api/v1/endpoints/health.py                       47     31    34%   24, 38-76, 85-110, 122-141
+app/api/v1/endpoints/leagues.py                      63     38    40%   30-37, 41-44, 50-53, 58-59, 64-73, 89-103
+app/api/v1/endpoints/matches.py                     193    147    24%   64-69, 84-108, 114-125, 130-138, 151-156, 160-165, 188-210, 215-222, 243-270, 275-278, 295-296, 310-311, 352-369, 394-399, 404-431
+app/api/v1/endpoints/performance.py                  35     17    51%   31-41, 47, 63-64, 80-86
+app/api/v1/endpoints/predictions.py                  74     59    20%   28, 33-37, 75-187, 212-243
+app/api/v1/endpoints/slips.py                       117     85    27%   29, 38-42, 47-53, 58-65, 71-79, 84-91, 97-104, 110-117, 123-130, 136-143, 149-156, 161-168
+app/api/v1/endpoints/subscriptions.py                50     36    28%   114-127, 155-172, 185-210
+app/api/v1/endpoints/suggestions.py                  44     29    34%   24-29, 48-69, 76
+app/api/v1/endpoints/teams.py                        36     19    47%   24-29, 34-47
+app/api/v1/endpoints/users.py                       118     89    25%   49, 71-107, 129-154, 171-229, 243-244, 267-277, 298-301, 324-348, 369-393
+app/core/__init__.py                                  0      0   100%
+app/core/config.py                                  147     13    91%   52-59, 62, 80, 100-108
+app/core/deps.py                                     85     61    28%   31-35, 53-74, 94-107, 125-130, 151-156, 176-181, 193-205, 231-250, 267-273, 287-291, 307-311, 321-329
+app/core/logging.py                                  32      3    91%   32, 36, 62
+app/core/permissions.py                              70     29    59%   117, 131-132, 146-147, 161-162, 176-177, 194-196, 213-215, 238-245, 262-273, 286-287
+app/core/redaction.py                                77     34    56%   77-86, 90-94, 119-125, 128-135, 140-143, 145, 147
+app/core/redis.py                                    31      7    77%   19-27
+app/core/redis_urls.py                                9      0   100%
+app/core/security.py                                 64     44    31%   35-50, 69-88, 101-109, 120-122, 135-147, 160-176, 181, 186, 196, 209, 223
+app/core/source_identity.py                         100     40    60%   92, 100-101, 106-109, 119-146, 160-161, 164, 178-179, 195
+app/core/target_guard.py                            566    220    61%   130-131, 134-135, 137, 159, 162, 168-169, 174-175, 178, 181-182, 185-186, 190-191, 194-195, 198-199, 202-203, 206, 212-213, 217, 225, 229, 231, 251, 284, 287-290, 293-309, 312, 319, 333-334, 336-338, 342, 346-347, 350, 352, 355-357, 363, 374-376, 378-379, 389-406, 446-447, 466-467, 469, 477-481, 485-487, 493-497, 501, 506-509, 514-517, 543-544, 548, 550, 562-563, 569, 574, 580, 584, 588-589, 594, 598-600, 606-616, 625-626, 632, 637, 642-644, 650-652, 662, 668, 675, 680-684, 694-697, 700-702, 706, 714, 724, 732, 735-736, 744-746, 752-761, 773-774, 809-820, 824-831, 840-844, 849, 862, 871-874, 879-893, 897
+app/db/__init__.py                                    0      0   100%
+app/db/base.py                                        2      0   100%
+app/db/init_db.py                                    21     16    24%   19-48
+app/db/session.py                                    11      4    64%   29-33
+app/main.py                                          64     30    53%   39-64, 90, 108, 127, 135-141, 158-159, 174
+app/middleware/__init__.py                            0      0   100%
+app/middleware/security_headers.py                   11      4    64%   20-26
+app/models/__init__.py                                9      0   100%
+app/models/analytics.py                             235      0   100%
+app/models/audit.py                                 185      0   100%
+app/models/base.py                                   34      8    76%   62, 66, 70, 102-104, 130, 140
+app/models/ml_models.py                             210      0   100%
+app/models/predictions.py                           295      0   100%
+app/models/provider_data.py                          91      0   100%
+app/models/slips.py                                  57      0   100%
+app/models/users.py                                 272      1    99%   118
+app/schemas/__init__.py                               0      0   100%
+app/schemas/auth.py                                  72      0   100%
+app/schemas/favourites.py                            45      0   100%
+app/schemas/matches.py                              101     73    28%   21, 30-34, 42-46, 67-69, 91-94, 102-106, 136-138, 156-158, 168-169, 178-182, 198-201, 218-220, 275-277, 299-304, 349-358, 398-401, 432, 437-443, 468-469
+app/schemas/predictions.py                          350     91    74%   54-63, 84-102, 142-152, 177-204, 246, 272-275, 291-303, 337-339, 344, 394, 445-447, 452, 456, 460, 501-503, 508, 512, 516, 546-548, 553, 557, 561, 577, 679-681, 690-694, 699, 720
+app/schemas/slips.py                                 29      0   100%
+app/schemas/subscriptions.py                         44     44     0%   6-62
+app/schemas/users.py                                 69      7    90%   39, 87-89, 95-97
+app/services/__init__.py                              0      0   100%
+app/services/api_football.py                         48     48     0%   7-187
+app/services/cache.py                               165    127    23%   40, 52-67, 86-100, 112-117, 129-134, 146-161, 178-195, 207-216, 229-234, 247-252, 264-269, 282-287, 307-308, 312, 316, 344-372, 392-405
+app/services/email_service.py                       147    116    21%   39-40, 65-87, 99-153, 165-166, 178-179, 192-196, 215-250, 254, 293, 331-377, 394-439, 443, 472, 491, 518
+app/services/expert_prediction.py                   468    401    14%   101, 116-123, 133-144, 149-156, 181-190, 200-201, 227-229, 234-235, 239-240, 257-331, 359-368, 393-506, 523-532, 553-557, 565-573, 578, 585-588, 596-598, 618-643, 661-683, 705-734, 743-744, 780-902, 911-921, 957-1008, 1030-1036, 1058-1137, 1159-1183, 1196-1270, 1280-1287, 1298-1338, 1348-1486, 1496-1574, 1587-1641
+app/services/forecast_markets.py                     45     32    29%   38-45, 51-77, 82, 87-89
+app/services/forecast_refresh_policy.py             266     93    65%   92-97, 135-146, 164-190, 222, 245, 251, 275, 278, 289-292, 298-299, 304-305, 329, 337, 363, 367-379, 388-389, 399, 402-403, 425, 438-458, 463-464
+app/services/forecast_service.py                    767    374    51%   144, 159-162, 181, 194-196, 206-210, 219, 223-225, 268-269, 279-280, 285-288, 307-308, 320, 337, 357, 361-362, 371-382, 388, 414-415, 421-446, 482-484, 491, 499-506, 518-520, 537-551, 598-601, 615-621, 625-647, 652, 660, 662-664, 685-692, 701-707, 721-722, 746-783, 790-794, 817-818, 849-851, 858-860, 874-886, 912, 940, 976-977, 1007-1023, 1047, 1049, 1067, 1091-1093, 1102, 1106-1126, 1129-1173, 1189-1195, 1212-1269, 1279-1322, 1326-1352, 1361-1365, 1369-1373, 1385, 1393-1395, 1404-1427, 1430-1432, 1435-1447
+app/services/markets.py                             319    220    31%   123, 128-139, 143, 162, 166, 169, 199, 203, 206-219, 224, 228, 237-246, 261-278, 283-285, 290-299, 317-324, 329-335, 339-343, 348-387, 392-399, 410-435, 462-484, 494-551, 562-565, 569-573, 582-584, 608-609, 622-627, 631
+app/services/match_brief.py                         292    229    22%   158-163, 174-179, 184-188, 192-194, 199-208, 224-235, 254-271, 284-313, 318-332, 343, 349, 372-401, 423-443, 501, 505-506, 511-517, 525-539, 545-550, 557-561, 572-599, 615-625, 633-657, 668-682, 702-708, 732-865, 936-937
+app/services/match_cache.py                          63     31    51%   21-26, 34, 39, 48, 53, 62-66, 75-86, 94-99
+app/services/match_data_health.py                   169    115    32%   159-161, 181-190, 195-203, 207, 218-231, 244-247, 262-273, 305-323, 345-393, 418, 431-453, 465-467
+app/services/match_data_service.py                  940    772    18%   221-222, 226-227, 309, 354, 363-371, 376-377, 400, 417-419, 447-448, 452-457, 467-468, 488-489, 493-498, 509-512, 544-551, 557-581, 586, 590-592, 596, 614-623, 626-627, 637-639, 659-661, 664, 671-672, 710-799, 808-812, 817-822, 827-829, 832, 849-864, 867, 870, 873, 887-934, 945-957, 975-990, 1001-1002, 1015-1017, 1020, 1069-1162, 1172-1173, 1184-1197, 1204-1217, 1224-1268, 1272, 1277, 1292-1298, 1325-1351, 1369-1378, 1390-1401, 1425-1466, 1517-1662, 1672-1675, 1686-1701, 1710-1711, 1718-1719, 1723-1727, 1737-1740, 1755-1800, 1814-1826, 1842-1848, 1852-1858, 1862-1877, 1892, 1902-1911, 1931-1948, 1957-1961, 1969-1970, 1974-1978, 1989-2001, 2006-2007, 2039-2057, 2074-2082, 2091-2096, 2128-2204, 2223-2233, 2236-2238, 2241-2244, 2247, 2251-2273, 2277-2283
+app/services/match_matching.py                      117     55    53%   162, 178, 192-195, 215-237, 254, 284, 316-351
+app/services/match_registry.py                      949    803    15%   171, 183-187, 199-204, 213-215, 235-239, 275-299, 304-306, 315-322, 327-328, 346-358, 363, 372-375, 386-392, 398-413, 418, 428, 432-438, 448-451, 469-471, 478, 484-502, 515-531, 535-538, 541-552, 555-575, 580-584, 598, 619-653, 669-708, 712, 715, 728-733, 737-740, 744-758, 762-767, 791-808, 812-823, 834-874, 878-879, 882, 885-892, 911-917, 942-962, 996-1072, 1084-1095, 1102, 1106, 1119-1124, 1153-1173, 1182-1195, 1201-1206, 1222-1259, 1272-1287, 1292, 1295-1300, 1307-1376, 1393-1428, 1442-1453, 1457-1462, 1465-1468, 1491-1500, 1522-1535, 1547, 1552-1561, 1565-1569, 1572-1576, 1585-1589, 1593, 1598-1610, 1614-1619, 1625-1639, 1655-1682, 1700-1719, 1731-1740, 1764-1789, 1813-1817, 1836, 1840-1844, 1854-1869, 1873-1882, 1887-1891, 1910-1932, 1936-1939, 1962-1995, 2002-2056, 2060-2068, 2073-2079, 2082-2085
+app/services/money_semantics.py                     550    305    45%   168, 171, 174, 185, 199-209, 234-242, 258-266, 272-291, 302, 307, 312, 317, 320, 324-327, 333-334, 337-339, 342-343, 346, 349-350, 353-354, 357-358, 361-362, 366, 370, 387-392, 395, 398, 401-405, 409, 413-416, 420-425, 428, 431, 434-436, 450-455, 474-482, 487-491, 524-533, 549, 558-565, 584, 595, 603-608, 620-627, 632-641, 673, 678-683, 688-700, 708-710, 727-731, 736-737, 742-746, 787-800, 821-839, 871, 876-883, 897-900, 904-907, 910-916, 921-954, 969, 972-974, 982-996, 1001-1006, 1020-1035, 1040-1055, 1071-1086, 1122-1206
+app/services/prediction_aggregator.py                55     55     0%   16-292
+app/services/prediction_audit.py                     43     21    51%   41, 60, 95, 136, 166, 196-198, 231, 269-270, 301-310, 327-336, 363-382
+app/services/prediction_cache.py                    103     73    29%   45-52, 64-65, 77-78, 99-109, 121-126, 138-139, 162-172, 189-194, 207-208, 229-236, 248-249, 261-262, 281-290, 305-314, 325-348, 364-369
+app/services/providers/__init__.py                    0      0   100%
+app/services/providers/api_football_provider.py     122    122     0%   13-218
+app/services/providers/base.py                      214     59    72%   88-89, 136, 243-250, 310, 319, 354, 377, 381-386, 407, 444-460, 466, 468, 473-481, 483, 489-497
+app/services/providers/budget.py                    430    239    44%   134-138, 175, 181-193, 200-212, 265, 270-279, 288-295, 323-329, 352-354, 367-389, 397, 405-412, 426-427, 431-435, 447-448, 460-470, 481-511, 520-523, 557, 563, 586, 603, 613, 616-619, 663-673, 684-691, 702-708, 742-743, 746-753, 758, 769-771, 789-794, 801, 812-826, 839-842, 877-889, 906-908, 911-912, 922-941, 950-957, 976-986, 1041-1056
+app/services/providers/competitions.py              230    134    42%   385-397, 420-422, 427, 443-446, 457, 466, 497, 501, 516-523, 533, 552-553, 559, 575-588, 598, 620-645, 652-655, 669-673, 677-679, 684-691, 748-777, 785-796
+app/services/providers/gameforecast.py              281    218    22%   80-81, 108, 113, 118, 129-139, 148-152, 166-204, 209-253, 292-318, 321-325, 330-335, 340, 344-350, 354, 358, 367-378, 382, 386-390, 396, 410-413, 416-422, 425-461, 464-530, 535-540
+app/services/providers/http.py                      151    105    30%   61-77, 86-101, 106, 111, 133, 142-144, 147-148, 161-166, 202-216, 226-234, 242-258, 262, 265-268, 273-306
+app/services/providers/livescore_api.py             299    299     0%   13-556
+app/services/providers/registry.py                   62     50    19%   18-31, 35-47, 52-69, 73-77
+app/services/providers/sample.py                     81     81     0%   9-144
+app/services/providers/thesportsdb_provider.py       92     92     0%   12-161
+app/services/session_cache.py                        83     83     0%   6-344
+app/services/settlement.py                          563    428    24%   225, 262, 266-270, 274, 278, 312-318, 322, 326-337, 342-347, 352-377, 382-406, 410-429, 436-449, 461-466, 509-523, 556-566, 571, 586, 600, 618-623, 641-659, 679-681, 701-704, 730-736, 761-765, 779-781, 800-822, 841-843, 852-860, 870-884, 893-894, 898, 902-921, 925-966, 970-1010, 1020-1029, 1033-1049, 1054-1067, 1071-1072, 1085, 1090-1132, 1137-1146, 1158-1160, 1170-1171, 1174-1199, 1202-1231, 1240-1314, 1325-1328, 1335-1338, 1358-1360
+app/services/slip_settlement.py                     119    103    13%   45-47, 51-55, 61-113, 118-130, 135-145, 150-165, 174-190
+app/services/slips.py                               318    264    17%   51-54, 58-60, 64-66, 70-71, 77-95, 99-101, 105-108, 121-124, 128, 132-139, 142-145, 150-159, 164-173, 176-177, 182-186, 191-228, 231-242, 252-264, 267-273, 276-285, 288-295, 300-324, 328-347, 350-365, 368-370, 373-376, 380-386, 389, 392-415, 441-472, 476-477, 488-503, 507-510, 514-519
+app/services/subscription_tier.py                    72     72     0%   6-194
+app/services/suggestions.py                         164    132    20%   69, 73, 96-102, 109-147, 156-264, 293-308
+app/services/sync_lease.py                          221     64    71%   129-133, 155-159, 172, 210, 214, 218-221, 239-241, 245-249, 257, 261-263, 265-266, 273, 279, 284-285, 297, 301-306, 312-313, 320-321, 325, 328, 334-336, 338-339, 345, 351, 357-360, 364, 371, 374, 395, 403, 407
+app/services/sync_scheduler.py                      854    553    35%   162-166, 174-175, 180, 226-233, 237-240, 245-248, 253-261, 273-286, 293-294, 312-317, 360, 366, 370-377, 409-411, 419, 449, 469-472, 491, 513, 517-519, 523, 541-551, 565, 575, 592, 596, 600-601, 617, 626-629, 645-667, 682-694, 710-729, 739-745, 752, 755, 759-864, 886-898, 901-963, 966-1004, 1010-1011, 1015-1024, 1064-1078, 1081, 1100-1121, 1125, 1143-1145, 1155-1156, 1166, 1170, 1179-1181, 1184, 1193-1197, 1219-1220, 1225-1226, 1239-1255, 1258-1282, 1313-1320, 1331-1338, 1345-1376, 1387-1409, 1418-1519, 1530-1547, 1565-1620, 1624-1628, 1633-1636, 1639-1641, 1645-1668, 1678, 1684-1692, 1697-1704, 1711
+-------------------------------------------------------------------------------
+TOTAL                                             14752   8767    41%
+Coverage HTML written to dir htmlcov
+
+=========================== short test summary info ============================
+FAILED tests/services/test_forecast_provider_retry.py::test_a_provider_timeout_mid_pass_is_retried_within_minutes_and_buys_only_what_was_owed
+FAILED tests/services/test_forecast_provider_retry.py::test_the_failed_pass_says_why_and_the_task_records_the_failure_with_a_short_wait
+FAILED tests/services/test_forecast_provider_retry.py::test_an_outage_that_lasts_is_retried_twice_then_backed_off_as_ever
+FAILED tests/services/test_forecast_provider_retry.py::test_a_5xx_answer_is_retried_like_a_timeout
+FAILED tests/services/test_forecast_provider_retry.py::test_the_retry_never_comes_before_the_pause_the_failure_set
+FAILED tests/services/test_forecast_provider_retry.py::test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-rejected]
+FAILED tests/services/test_forecast_provider_retry.py::test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-auth]
+FAILED tests/services/test_forecast_provider_retry.py::test_a_rejected_request_refused_credentials_or_a_spent_quota_keep_the_ordinary_wait[<lambda>-quota]
+FAILED tests/services/test_forecast_provider_retry.py::test_a_retry_that_finds_the_lease_held_stays_in_the_same_episode_and_then_completes
+=================== 9 failed, 1 passed, 18 warnings in 2.82s ===================
+pytest exit 1

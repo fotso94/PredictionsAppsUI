@@ -112,9 +112,10 @@ BACKOFF_MAX_SECONDS = 6 * 3600
 #: The first wait is one lease term, because by then a lease nobody renews has lapsed; each further
 #: wait doubles; after FORECASTS_RECOVERY_MAX_RETRIES in one episode the ordinary backoff applies. A
 #: retry that finds the provider paused waits for the pause instead (`paused_until`); one that finds
-#: the allowance spent is skipped exactly as any pass is. A provider's failure is not an
-#: interruption and keeps its backoff: a retry after one is a request nobody asked for, and it may
-#: fail again. The retry buys the turns the interrupted pass owed and leaves the day's re-check of
+#: the allowance spent is skipped exactly as any pass is. A provider failure that a retry can fix -
+#: no answer, a timeout, a 5xx (the pass reports `retryable`, see FORECASTS_PROVIDER_RETRY_MAX) - is
+#: retried on the same schedule; any other provider failure keeps its backoff, because the same
+#: request would be refused the same way. The retry buys the turns the interrupted pass owed and leaves the day's re-check of
 #: an older run to the ordinary pass (`ForecastService.ensure_synced(recovery=True)`). Unlike the
 #: ordinary waits, a retry is not pulled forward to the budget reset: the reset gives back an
 #: allowance, not a reason to retry sooner than the minimum or before a provider's pause has ended,
@@ -123,6 +124,16 @@ BACKOFF_MAX_SECONDS = 6 * 3600
 #: repeats finished work.
 FORECASTS_RECOVERY_RETRY_SECONDS = 300
 FORECASTS_RECOVERY_MAX_RETRIES = 3
+#: A forecasts pass stopped by a provider that did not answer (`retryable`) is retried on the same
+#: short schedule, at most this many times in one episode, then backed off as ever. On 2 December
+#: 2026 one GameForecast timeout at 13:41Z ended the pass with three competitions still owed and
+#: the six-hour backoff held them until 19:48Z: ten fixtures kicked off without that day's forecast,
+#: while the allowance stood unused (the forecast-coverage measurement of 2026-12-17). Two, not
+#: three: a retry that meets the same outage spends a request on it (the allowance is charged before
+#: the call leaves), and two is what the observed daily use (5-6 of 8) leaves spare. The failure is
+#: recorded in full - the streak, `last_error` - only the wait changes. A rejected request, refused
+#: credentials or a spent quota keep the ordinary wait.
+FORECASTS_PROVIDER_RETRY_MAX = 2
 FORECAST_PASS_OUTCOMES: FrozenSet[str] = frozenset({FORECAST_PASS_COMPLETED, FORECAST_PASS_PARTIAL,
                                                      FORECAST_PASS_DEFERRED, FORECAST_PASS_FAILED})
 
@@ -444,6 +455,10 @@ class SyncScheduler:
                     self._schedule_forecast_retry(state, result, kind, now, error):
                 self._save_state(name, state)
                 return state
+            if kind == FORECAST_PASS_FAILED and isinstance(result, dict) and result.get("retryable") and \
+                    self._schedule_forecast_retry(state, result, kind, now, error, provider_failure=True):
+                self._save_state(name, state)
+                return state
             episode = state.pop("recovery", None)
             if isinstance(episode, dict):
                 state["last_recovery"] = {**episode, "ended": kind, "ended_at": now.isoformat()}
@@ -494,7 +509,7 @@ class SyncScheduler:
         return state
 
     def _schedule_forecast_retry(self, state: Dict[str, Any], result: Optional[Dict[str, Any]], kind: str,
-                                 now: datetime, error: Optional[str]) -> bool:
+                                 now: datetime, error: Optional[str], provider_failure: bool = False) -> bool:
         """Put the next forecasts pass on the recovery schedule, or say no: the ordinary wait applies.
 
         An episode is the run of retries that follows one interruption, however many days or
@@ -503,7 +518,10 @@ class SyncScheduler:
         episode open keeps the wait it always had. Each pass inside the episode, whatever it meets,
         counts as an attempt; a pass that finds the provider paused waits for the pause to end and
         no less than its scheduled delay. Past FORECASTS_RECOVERY_MAX_RETRIES the episode is marked
-        spent and the caller backs off. It ends when a pass completes or fails (`_record`).
+        spent and the caller backs off. It ends when a pass completes or fails (`_record`) - except a
+        provider failure a retry can fix (`provider_failure`, the pass's `retryable`), which opens or
+        continues an episode for at most FORECASTS_PROVIDER_RETRY_MAX such retries and is recorded as
+        the failure it is (the streak grows; only the wait is short).
         """
         result = result if isinstance(result, dict) else {}
         episode = state.get("recovery")
@@ -513,7 +531,9 @@ class SyncScheduler:
                 return False
             episode = {"started_at": now.isoformat(), "attempts": 0}
         attempts = int(episode.get("attempts") or 0)
-        if attempts >= FORECASTS_RECOVERY_MAX_RETRIES:
+        provider_attempts = int(episode.get("provider_attempts") or 0)
+        if attempts >= FORECASTS_RECOVERY_MAX_RETRIES or \
+                (provider_failure and provider_attempts >= FORECASTS_PROVIDER_RETRY_MAX):
             episode["exhausted_at"] = now.isoformat()
             state["recovery"] = episode
             return False
@@ -528,11 +548,18 @@ class SyncScheduler:
         episode.update({"attempts": attempts + 1, "reason": kind,
                         "detail": str(error or "")[:MAX_ERROR_CHARS],
                         "unfinished": result.get("unfinished"), "retry_at": due.isoformat()})
+        if provider_failure:
+            episode["provider_attempts"] = provider_attempts + 1
+            episode["provider_failure"] = result.get("provider_failure")
         state["recovery"] = episode
         state["failures"] = int(state.get("failures") or 0) + 1
         state["last_error_at"] = now.isoformat()
         state["last_error"] = str(error or "the pass was interrupted")[:MAX_ERROR_CHARS]
-        # Not a failure streak: the provider did nothing, so the exponential backoff stays untouched.
+        if provider_failure:
+            # The provider did fail: the streak says so, as it always has. Only the wait is short.
+            state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
+        # Not the exponential backoff: an interruption is not the provider's doing, and a provider
+        # failure that a retry can fix is retried on the short schedule instead.
         state["backoff_seconds"] = None
         state["next_due_at"] = due.isoformat()
         return True

@@ -393,7 +393,9 @@ def test_the_pass_report_and_the_task_state_say_how_the_pass_ended(clock, redis,
     answer = h.provider.get_forecasts
 
     def refusing(key, date_from, date_to):
-        raise ProviderUnavailableError("upstream is down", provider=PROVIDER)
+        # A failure a retry cannot fix - a rejected request - ends the episode and keeps the backoff. A
+        # provider that does not answer at all is retried instead (test_forecast_provider_retry.py).
+        raise ProviderUnavailableError("request rejected (HTTP 400)", provider=PROVIDER, status_code=400)
 
     h.provider.get_forecasts = refusing
     failed = run(scheduler)
@@ -402,7 +404,7 @@ def test_the_pass_report_and_the_task_state_say_how_the_pass_ended(clock, redis,
     assert state["last_outcome"] == PASS_FAILED and "recovery" not in state
     assert state["last_recovery"]["ended"] == PASS_FAILED and state["last_recovery"]["attempts"] == 2
     assert state["consecutive_failures"] == 1 and state["backoff_seconds"] == scheduler.interval(TASK_FORECASTS), (
-        "a provider failure keeps the backoff it always had")
+        "a provider failure a retry cannot fix keeps the backoff it always had")
 
     h.provider.get_forecasts = answer
     advance(clock, redis_clock, next_due(scheduler))
