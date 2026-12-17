@@ -1,0 +1,11 @@
+#!/bin/bash
+# Run pytest in the worktree backend against the throwaway targets only.
+cd /Users/stephanefotso/Documents/DevProjects/PredictionsAppsUI/.claude/worktrees/quirky-hodgkin-749565/backend
+exec env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=en_US.UTF-8 \
+  TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5440/forecast_race_test \
+  DATABASE_URL=postgresql://postgres@127.0.0.1:5440/forecast_race_test \
+  POSTGRES_SERVER=127.0.0.1 POSTGRES_PORT=5440 POSTGRES_DB=forecast_race_test \
+  REDIS_HOST=127.0.0.1 REDIS_PORT=6390 REDIS_URL=redis://127.0.0.1:6390/0 \
+  SYNC_SCHEDULER_ENABLED=false EMAIL_ENABLED=false \
+  "$@" \
+  ./venv311/bin/python -m pytest -p no:cacheprovider ${PYTEST_ARGS}
