@@ -547,7 +547,11 @@ def last_provider_writes(db: Session) -> Dict[Optional[str], datetime]:
     writes: Dict[Optional[str], datetime] = {}
     for name, value in db.query(provider, newest).group_by(provider).all():
         if value is not None:
-            writes[name] = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            # The cast yields a timestamptz, which the driver hands back at the SESSION's UTC
+            # offset - the same instant, rendered "-05:00" on a server set to New York. Readers
+            # are served it as an ISO string, so it is converted to UTC here.
+            writes[name] = (value.astimezone(timezone.utc) if value.tzinfo
+                            else value.replace(tzinfo=timezone.utc))
     return writes
 
 

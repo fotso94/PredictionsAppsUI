@@ -604,6 +604,26 @@ def test_the_window_excludes_matches_outside_it(db):
     assert "nothing to score" in payload["not_measured_reason"]
 
 
+@pytest.mark.parametrize("zone", ["America/New_York", "Asia/Tokyo"])
+def test_an_aware_window_does_not_move_with_the_server_time_zone(db, zone):
+    """The scheduler's settle task passes its clock as an AWARE datetime. Compared as such against
+    the naive kickoff column, PostgreSQL reads the column in the session's time zone, and on a
+    server behind UTC a match that kicked off in the last few hours fell outside the window: the
+    live task stored its final score and settlement never saw it. Either side of UTC must give the
+    window the UTC reading."""
+    db.execute(text("SELECT set_config('TimeZone', :zone, true)"), {"zone": zone})
+    start = (KICKOFF - timedelta(hours=1)).replace(tzinfo=timezone.utc)
+    end = (KICKOFF + timedelta(hours=1, minutes=50)).replace(tzinfo=timezone.utc)
+    inside = _match(db)
+    too_early = _match(db, kickoff=KICKOFF - timedelta(hours=2))
+    too_late = _match(db, kickoff=KICKOFF + timedelta(hours=2))
+
+    chosen = {match.id for match in S.eligible_matches(db, start, end)}
+
+    assert inside.id in chosen
+    assert too_early.id not in chosen and too_late.id not in chosen
+
+
 def test_the_published_rules_travel_with_every_figure(db):
     payload = S.measurement(db, start=KICKOFF.date(), end=KICKOFF.date())
     rules = payload["rules"]

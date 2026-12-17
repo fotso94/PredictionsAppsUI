@@ -496,6 +496,21 @@ def test_the_last_provider_write_is_last_synced_at_and_never_updated_at(db):
     assert last_provider_writes(db)["livescore"] == written
 
 
+@pytest.mark.parametrize("zone", ["America/New_York", "Asia/Tokyo"])
+def test_the_last_provider_write_is_served_in_utc_whatever_the_server_time_zone(db, zone):
+    """The aggregate casts the stamp to a timestamptz, which the driver returns at the session's
+    offset. The instant is right either way; the string readers get ("since") must still be UTC."""
+    db.execute(text("SELECT set_config('TimeZone', :zone, true)"), {"zone": zone})
+    written = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=30)
+    _match(db, datetime.now(timezone.utc) + timedelta(days=1), MatchStatus.SCHEDULED,
+           {"last_synced_at": written.isoformat(), "provider": "time_zone_probe"})
+
+    stamp = last_provider_writes(db)["time_zone_probe"]
+
+    assert stamp == written
+    assert stamp.isoformat() == written.isoformat()
+
+
 def test_the_stored_counts_measure_upcoming_and_overdue_and_are_reused_for_a_minute(db):
     now = datetime.now(timezone.utc)
     before = H.stored_match_counts(db, now)

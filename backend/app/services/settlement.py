@@ -612,14 +612,27 @@ def markets_from_snapshot(snapshot: ProviderForecastSnapshot) -> SourceMarkets:
 
 
 # --------------------------------------------------------------------------- candidate selection
+def _naive_utc(instant: datetime) -> datetime:
+    """`Match.match_date` is a naive UTC column, so a bound is compared as naive UTC wall time."""
+    if instant.tzinfo is not None:
+        instant = instant.astimezone(timezone.utc).replace(tzinfo=None)
+    return instant
+
+
 def eligible_matches(db: Session, start: Optional[datetime] = None,
                      end: Optional[datetime] = None) -> List[Match]:
-    """Matches that reached a terminal state inside the window (kickoff time, naive UTC)."""
+    """Matches that reached a terminal state inside the window (kickoff time, naive UTC).
+
+    An aware bound (the scheduler's settle task passes its clock as is) is converted to naive UTC
+    here. Left aware, PostgreSQL compares the naive column against it by reading the column in the
+    SESSION's time zone, so the window would move with the server's `TimeZone` setting: on a server
+    five hours behind UTC, a match that kicked off in the last five hours fell outside `end`.
+    """
     query = db.query(Match).filter(Match.status.in_(TERMINAL_STATUSES))
     if start is not None:
-        query = query.filter(Match.match_date >= start)
+        query = query.filter(Match.match_date >= _naive_utc(start))
     if end is not None:
-        query = query.filter(Match.match_date < end)
+        query = query.filter(Match.match_date < _naive_utc(end))
     return query.order_by(Match.match_date.asc()).all()
 
 
