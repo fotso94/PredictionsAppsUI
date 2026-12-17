@@ -69,6 +69,22 @@ Skipped: 7 PostgreSQL race tests. The guard requires a race database separate fr
 database, and the only other approved test database is on the live cluster's port, which was not
 used.
 
+## Correction: the 2 "pre-existing" failures were the throwaway database's time zone
+
+The throwaway PostgreSQL above took the Mac's time zone (America/New_York), because `initdb` copies
+the host's zone. The live server, like the `postgres:15-alpine` image, runs in UTC. Under a New York
+session both tests fail on the release and on this branch; under UTC both pass. A separate diagnosis
+traced them to two timezone-sensitive spots, and fixed them on branch `claude/quirky-hodgkin-749565`
+(not part of this change). They have no effect while the database runs in UTC.
+
+Re-run on a throwaway PostgreSQL 17 with `timezone = 'UTC'` (same targets, real-Redis lease tests
+included):
+
+| Run | Result |
+|---|---|
+| `after-backend-full-suite-utc.log` | **2021 passed, 0 failed, 7 skipped** (the 7 PostgreSQL race tests) |
+| `after-backend-full-suite-utc-fresh-db-attempt-1.log` | 2011 passed, 10 errors: `test_health` on a brand-new database whose schemas did not exist yet; the re-run above is on the same database once they did |
+
 ## Rollout
 
 Not deployed. Deploying needs the owner's approval, a guarded restart of the live backend, and the
